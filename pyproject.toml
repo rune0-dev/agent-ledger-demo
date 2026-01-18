@@ -1,0 +1,21 @@
+[project]
+name = "effect-ledger-examples"
+version = "0.1.0"
+description = "Example LangGraph agents using effect-ledger for idempotent tool calls"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "agent-ledger>=0.1.1",
+    "langgraph>=0.2.0",
+    "langchain-openai>=0.2.0",
+    "langchain-core>=0.3.0",
+    "rich>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+agent = "examples.agent:main"
