@@ -23,9 +23,11 @@ from langgraph.warnings import LangGraphDeprecatedSinceV10
 from examples.tools import (
     charge_payment,
     create_github_issue,
+    get_store_backend,
     list_all_effects,
     send_email,
 )
+
 
 # We need a workflow_id to track idempotency across the conversation
 # In production, this would come from the user session or request ID
@@ -151,6 +153,35 @@ def create_agent():
     return graph
 
 
+def _load_dotenv_if_available() -> None:
+    """Load environment variables from .env when python-dotenv is installed."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+
+    load_dotenv()
+
+
+def _has_valid_openai_api_key() -> bool:
+    api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    if api_key and api_key != "your-key-here":
+        return True
+
+    reason = (
+        "is not set"
+        if not api_key
+        else "is set to the placeholder value 'your-key-here'"
+    )
+    print(f"❌ OPENAI_API_KEY {reason}.")
+    print("   This demo requires a real OpenAI API key to start.")
+    print("   Set it in your current shell:")
+    print("     export OPENAI_API_KEY='sk-...'")
+    print("   Then run again:")
+    print("     python -m examples.agent")
+    return False
+
+
 # -----------------------------------------------------------------------------
 # Interactive CLI
 # -----------------------------------------------------------------------------
@@ -168,6 +199,22 @@ Commands ⚙️
   /quit          - Exit the agent
 
 Or just type a message to chat with the agent!
+""")
+
+
+def print_startup_intro():
+    """Print a concise startup summary for interactive/demo use."""
+    print("""
+Demo Highlights 🎬
+  ✅ First call executes exactly once
+  ♻️  Repeat the same call to see ledger dedup replay
+  ⏸️  Sensitive calls pause for synchronous approval
+
+Quick Try 👇
+  - charge customer Acme 100k usd
+  - send email to alice@example.com subject hi body hello
+
+Run /about for the full walkthrough, /tools for tool details, /help for commands.
 """)
 
 
@@ -255,20 +302,17 @@ def handle_command(cmd: str) -> bool | str:
     return False
 
 
-def main():
+def main() -> int:
     """Run the interactive agent."""
-    # Check for API key
-    if not os.environ.get("OPENAI_API_KEY"):
-        print("⚠️  OPENAI_API_KEY not set. Please set it to use the agent.")
-        print("   export OPENAI_API_KEY='your-key-here'")
-        return
+    _load_dotenv_if_available()
+    if not _has_valid_openai_api_key():
+        return 1
 
     print("🤖 agent-ledger Interactive Agent Demo")
     print("=" * 40)
     print(f"Workflow ID: {WORKFLOW_ID}")
-    print_about()
-    print_tools_overview()
-    print_help()
+    print(f"Ledger store backend: {get_store_backend()}")
+    print_startup_intro()
 
     agent = create_agent()
     config = {"configurable": {"thread_id": "demo-session"}}
@@ -285,7 +329,7 @@ def main():
                 result = handle_command(user_input)
                 if result == "quit":
                     print("👋 Goodbye!")
-                    break
+                    return 0
                 if result is False:
                     print(f"Unknown command: {user_input}")
                 continue
@@ -313,10 +357,12 @@ def main():
 
         except KeyboardInterrupt:
             print("\n👋 Goodbye!")
-            break
+            return 0
         except Exception as e:
             print(f"\n❌ Error: {e}")
 
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

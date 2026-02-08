@@ -2,26 +2,68 @@
 
 Example LangGraph agents demonstrating [effect-ledger](https://github.com/rune0/effect-ledger-py) for idempotent tool calls.
 
+![agent-ledger interactive demo](assets/agent-demo.gif)
+
+## Run This Demo (Fastest Path)
+
+Requires Python 3.10+ and an OpenAI API key.
+
+```bash
+git clone https://github.com/rune0/effect-ledger-examples
+cd effect-ledger-examples
+
+python3 -m venv .venv
+source .venv/bin/activate
+
+python -m pip install -e .
+export OPENAI_API_KEY='sk-...'
+
+agent
+```
+
+Try this first:
+
+- `charge customer Acme 100k usd` (approval flow + ledger effect creation)
+- Repeat the same request (dedup replay, no duplicate charge)
+- `/effects` (inspect recorded effects)
+
 ## What This Demonstrates
 
 1. **Idempotent Tool Calls** - Same request = same result, no duplicate side effects
 2. **Audit Trail** - Every tool execution is recorded
 3. **Approval Workflows** - Sensitive operations (payments) require human approval
 
-## Quick Start
+## Alternative: Existing Python Environment
 
 ```bash
-# Clone and install
+# Clone and install (without creating a virtual environment)
 git clone https://github.com/rune0/effect-ledger-examples
 cd effect-ledger-examples
-pip install -e .
+python -m pip install -e .
 
-# Set your OpenAI API key
-export OPENAI_API_KEY='your-key-here'
+# Set your OpenAI API key (required)
+export OPENAI_API_KEY='sk-...'
 
 # Run the agent
-python -m examples.agent
+agent
 ```
+
+### Optional: Use Postgres Store
+
+By default, the demo uses in-memory storage. To switch to Postgres:
+
+```bash
+# Install optional Postgres dependencies
+python -m pip install -e ".[postgres]"
+
+# Select backend and provide DSN
+export EFFECT_LEDGER_STORE=postgres
+export EFFECT_LEDGER_POSTGRES_DSN='postgresql://localhost:5432/mydb'
+
+agent
+```
+
+`EFFECT_LEDGER_POSTGRES_DSN` can be replaced with `DATABASE_URL`.
 
 ## Example Session
 

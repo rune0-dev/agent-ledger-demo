@@ -9,6 +9,8 @@ Each tool uses ledger.run() to ensure:
 
 from __future__ import annotations
 
+import asyncio
+import os
 from typing import Any, Callable, Coroutine
 
 from agent_ledger import (
@@ -22,8 +24,133 @@ from agent_ledger import (
     ToolCall,
 )
 
+
+def _create_memory_store() -> tuple[Any, str]:
+    return MemoryStore(), "memory"
+
+
+def _create_postgres_store() -> tuple[Any, str]:
+    conninfo = os.environ.get("EFFECT_LEDGER_POSTGRES_DSN") or os.environ.get(
+        "DATABASE_URL"
+    )
+    if not conninfo:
+        raise RuntimeError(
+            "Postgres store selected but no DSN found. Set "
+            "EFFECT_LEDGER_POSTGRES_DSN or DATABASE_URL."
+        )
+
+    try:
+        from agent_ledger.stores.postgres import PostgresStore, SCHEMA_SQL
+        from psycopg_pool import AsyncConnectionPool
+    except ImportError as exc:
+        raise RuntimeError(
+            "Postgres store requires optional dependencies. Install with:\n"
+            "  pip install -e '.[postgres]'"
+        ) from exc
+
+    async def _setup_store() -> Any:
+        pool = AsyncConnectionPool(conninfo=conninfo, open=False)
+        await pool.open()
+
+        try:
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT EXISTS ("
+                        "SELECT 1 FROM information_schema.tables "
+                        "WHERE table_schema = 'public' AND table_name = 'effects'"
+                        ")"
+                    )
+                    table_exists = bool((await cur.fetchone())[0])
+                    required = {
+                        "id",
+                        "idem_key",
+                        "workflow_id",
+                        "call_id",
+                        "tool",
+                        "status",
+                        "args_canonical",
+                        "resource_id_canonical",
+                        "result",
+                        "error",
+                        "dedup_count",
+                        "created_at",
+                        "updated_at",
+                        "completed_at",
+                    }
+
+                    if table_exists:
+                        await cur.execute(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_name = %s",
+                            ("effects",),
+                        )
+                        rows = await cur.fetchall()
+                        existing = {row[0] for row in rows}
+                        missing = sorted(required - existing)
+                        if missing:
+                            raise RuntimeError(
+                                "Existing 'effects' table is incompatible with "
+                                "agent-ledger schema. Missing columns: "
+                                f"{', '.join(missing)}. "
+                                "Use a clean database, or drop/migrate the "
+                                "existing table."
+                            )
+
+                await conn.execute(SCHEMA_SQL)
+
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = %s",
+                        ("effects",),
+                    )
+                    rows = await cur.fetchall()
+
+            existing = {row[0] for row in rows}
+            missing = sorted(required - existing)
+            if missing:
+                await pool.close()
+                raise RuntimeError(
+                    "Existing 'effects' table is incompatible with agent-ledger "
+                    "schema. Missing columns: "
+                    f"{', '.join(missing)}. "
+                    "Use a clean database, or drop/migrate the existing table."
+                )
+
+            return PostgresStore(pool=pool)
+        except Exception:
+            await pool.close()
+            raise
+
+    try:
+        store = asyncio.run(_setup_store())
+    except RuntimeError as exc:
+        if "running event loop" in str(exc):
+            raise RuntimeError(
+                "Unable to initialize Postgres store while an event loop is already "
+                "running. Import this module before starting the loop, or use "
+                "EFFECT_LEDGER_STORE=memory."
+            ) from exc
+        raise
+
+    return store, "postgres"
+
+
+def _build_store() -> tuple[Any, str]:
+    backend = os.environ.get("EFFECT_LEDGER_STORE", "memory").strip().lower()
+    if backend in {"", "memory"}:
+        return _create_memory_store()
+    if backend == "postgres":
+        return _create_postgres_store()
+    raise RuntimeError(
+        f"Unsupported EFFECT_LEDGER_STORE='{backend}'. "
+        "Use 'memory' or 'postgres'."
+    )
+
+
 # Global ledger instance (in production, inject this)
-_store = MemoryStore()
+_store, _store_backend = _build_store()
 _ledger = EffectLedger(EffectLedgerOptions(store=_store))
 
 
@@ -32,9 +159,14 @@ def get_ledger() -> EffectLedger:
     return _ledger
 
 
-def get_store() -> MemoryStore:
+def get_store() -> Any:
     """Get the global store instance (for inspection)."""
     return _store
+
+
+def get_store_backend() -> str:
+    """Get the configured store backend."""
+    return _store_backend
 
 
 async def _run_with_cli_visibility(
@@ -59,7 +191,7 @@ async def _run_with_cli_visibility(
     marker = "✅ [LEDGER EXECUTED]" if executed else "♻️ [LEDGER DEDUP HIT]"
     idem_key = _ledger.idem_key(call)[:16]
     action = "executed side effect" if executed else "replayed cached result"
-    print(f"  {marker} {call.tool} ({idem_key}...) -> {action}")
+    print(f"\n  {marker} {call.tool} ({idem_key}...) -> {action}")
 
     if isinstance(result, dict):
         result["_ledger_status"] = "executed" if executed else "deduped"
@@ -196,6 +328,7 @@ async def charge_payment(
             persisted = await _ledger.find_by_idem_key(effect.idem_key)
             persisted_status = persisted.status.value if persisted else "missing"
             print(
+                "\n"
                 f"  ⏸️ [APPROVAL REQUIRED] Charge ${amount / 100:.2f} "
                 f"{currency.upper()} for {customer_id}"
             )

@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "effect-ledger-examples"
 version = "0.1.0"
@@ -16,6 +20,12 @@ dependencies = [
 dev = [
     "python-dotenv>=1.0.0",
 ]
+postgres = [
+    "agent-ledger[postgres]==0.2.1",
+]
 
 [project.scripts]
 agent = "examples.agent:main"
+
+[tool.setuptools.packages.find]
+include = ["examples*"]
