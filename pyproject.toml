@@ -5,7 +5,7 @@ description = "Example LangGraph agents using effect-ledger for idempotent tool 
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "agent-ledger>=0.1.1",
+    "agent-ledger==0.2.1",
     "langgraph>=0.2.0",
     "langchain-openai>=0.2.0",
     "langchain-core>=0.3.0",

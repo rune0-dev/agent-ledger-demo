@@ -11,26 +11,38 @@ from __future__ import annotations
 
 import asyncio
 import os
-from functools import partial
+import uuid
+import warnings
 
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.prebuilt import create_react_agent
+from langgraph.warnings import LangGraphDeprecatedSinceV10
 
 from examples.tools import (
-    approve_effect,
     charge_payment,
     create_github_issue,
-    deny_effect,
     list_all_effects,
-    list_pending_effects,
     send_email,
 )
 
 # We need a workflow_id to track idempotency across the conversation
 # In production, this would come from the user session or request ID
-WORKFLOW_ID = "demo-workflow-001"
+def _new_workflow_id() -> str:
+    return f"demo-workflow-{uuid.uuid4().hex[:8]}"
+
+
+WORKFLOW_ID = _new_workflow_id()
+AGENT_PROMPT = """
+You are an operations assistant that must use tools for side effects.
+
+Rules:
+- For payment requests, call `charge_payment_tool` immediately.
+- Do not ask the user for pre-confirmation before calling `charge_payment_tool`.
+- Approval is enforced synchronously inside the tool. The CLI will pause for
+  approval input when needed.
+"""
 
 
 # -----------------------------------------------------------------------------
@@ -50,6 +62,12 @@ def send_email_tool(to: str, subject: str, body: str) -> str:
     """
     result = asyncio.run(send_email(WORKFLOW_ID, to, subject, body))
 
+    if result.get("_ledger_status") == "deduped":
+        return (
+            f"Email replayed from ledger cache. Message ID: {result['message_id']} "
+            "(no new API call)."
+        )
+
     return f"Email sent! Message ID: {result['message_id']}"
 
 
@@ -65,33 +83,43 @@ def create_issue_tool(owner: str, repo: str, title: str, body: str) -> str:
         body: Description/body of the issue
     """
     result = asyncio.run(create_github_issue(WORKFLOW_ID, owner, repo, title, body))
+
+    if result.get("_ledger_status") == "deduped":
+        return (
+            f"Issue replayed from ledger cache! #{result['issue_number']} - "
+            f"{result['url']} (no new API call)."
+        )
+
     return f"Issue created! #{result['issue_number']} - {result['url']}"
 
 
 @tool
 def charge_payment_tool(amount: int, currency: str, customer_id: str) -> str:
     """
-    Charge a payment to a customer. REQUIRES APPROVAL for amounts over $100.
+    Charge a payment to a customer. Amounts over $100 trigger a synchronous
+    approval prompt in the CLI before execution.
+    IMPORTANT: Call this tool directly for payment requests. Do not ask for an
+    extra confirmation turn first; approval is handled by the ledger.
 
     Args:
         amount: Amount in cents (e.g., 1000 = $10.00)
         currency: Currency code (e.g., 'usd')
         customer_id: Customer identifier
     """
-    # Require approval for charges over $100
-    require_approval = amount > 10000
-
-    if require_approval:
-        return (
-            f"⚠️ Payment of ${amount / 100:.2f} requires approval. "
-            f"Use /approve or /deny commands to proceed."
-        )
-
     result = asyncio.run(
         charge_payment(
-            WORKFLOW_ID, amount, currency, customer_id, require_approval=False
+            WORKFLOW_ID, amount, currency, customer_id, require_approval=amount > 10000
         )
     )
+    if result.get("status") == "denied":
+        return f"Payment denied. Reason: {result.get('reason', 'Denied')}"
+
+    if result.get("_ledger_status") == "deduped":
+        return (
+            f"Payment replayed from ledger cache. Charge ID: {result['charge_id']}, "
+            f"Status: {result['status']} (no new API call)."
+        )
+
     return (
         f"Payment charged! Charge ID: {result['charge_id']}, Status: {result['status']}"
     )
@@ -111,11 +139,14 @@ def create_agent():
     model = ChatOpenAI(model="gpt-4o", temperature=0)
     memory = MemorySaver()
 
-    graph = create_react_agent(
-        model,
-        tools=TOOLS,
-        checkpointer=memory,
-    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", LangGraphDeprecatedSinceV10)
+        graph = create_react_agent(
+            model,
+            tools=TOOLS,
+            prompt=AGENT_PROMPT,
+            checkpointer=memory,
+        )
 
     return graph
 
@@ -128,12 +159,11 @@ def create_agent():
 def print_help():
     """Print available commands."""
     print("""
-Commands:
+Commands ⚙️
   /help          - Show this help message
+  /about         - Show what this demo demonstrates
+  /tools         - Show available tools in this demo
   /effects       - List all effects in the ledger
-  /pending       - List effects waiting for approval
-  /approve <key> - Approve a pending effect
-  /deny <key>    - Deny a pending effect
   /reset         - Reset the workflow ID (new conversation)
   /quit          - Exit the agent
 
@@ -141,22 +171,71 @@ Or just type a message to chat with the agent!
 """)
 
 
+def print_about():
+    """Explain what this demo proves and how to run it."""
+    print("""
+What This Demo Shows 🔍
+  1) Idempotent API side effects: the same request does not execute twice
+  2) Review/approval gates for sensitive operations before side effects are committed
+  3) Audit visibility: each tool call is recorded and inspectable in /effects
+
+What To Expect 👀
+  - First call: LEDGER EXECUTED plus a simulated external API action
+  - Same call again: LEDGER DEDUP HIT and replayed cached result
+  - /effects: statuses and dedup counters across your session
+
+Try Any Of These 🎯
+  - send email to alice@example.com subject hi body hello
+  - create issue in acme/demo titled "Bug report" with body "Steps to repro"
+  - repeat the exact same request to see dedup behavior
+
+This is an interactive sandbox: try alternate amounts, customers, and repeated
+requests to stress-test idempotency behavior.
+
+Featured Payment Walkthrough (Stripe-style) 💳
+  1) charge customer Acme 100k usd
+  2) approve with y when prompted
+  3) run the same charge again
+  4) /effects
+""")
+
+
+def print_tools_overview():
+    """Show tools available to the user in this demo."""
+    print("""
+Tools In This Demo 🛠️
+  - send_email_tool(to, subject, body)
+    Demo value: replay-safe outbound messaging
+  - create_issue_tool(owner, repo, title, body)
+    Demo value: dedup by semantic key (owner/repo/title)
+  - charge_payment_tool(amount, currency, customer_id)
+    Demo value: approval-gated, idempotent financial side effects
+""")
+
+
 def handle_command(cmd: str) -> bool | str:
     """Handle slash commands. Returns True if command was handled."""
     global WORKFLOW_ID
 
-    parts = cmd.strip().split(maxsplit=1)
+    parts = cmd.strip().split()
     command = parts[0].lower()
-    arg = parts[1] if len(parts) > 1 else None
 
     if command == "/help":
         print_help()
         return True
 
+    elif command == "/about":
+        print_about()
+        return True
+
+    elif command == "/tools":
+        print_tools_overview()
+        return True
+
     elif command == "/effects":
         effects = asyncio.run(list_all_effects())
         if not effects:
-            print("No effects in ledger.")
+            print("📭 No effects in ledger.")
         else:
             print("\n📋 Effects in ledger:")
             for e in effects:
@@ -165,55 +244,8 @@ def handle_command(cmd: str) -> bool | str:
                 )
         return True
 
-    elif command == "/pending":
-        pending = asyncio.run(list_pending_effects())
-        if not pending:
-            print("No effects pending approval.")
-        else:
-            print("\n⏳ Effects pending approval:")
-            for e in pending:
-                print(f"  {e['tool']}: {e['idem_key'][:32]}...")
-        return True
-
-    elif command == "/approve":
-        if not arg:
-            print("Usage: /approve <idem_key_prefix>")
-            # Show pending effects
-            pending = asyncio.run(list_pending_effects())
-            if pending:
-                print("Pending effects:")
-                for e in pending:
-                    print(f"  {e['idem_key'][:32]}... ({e['tool']})")
-            return True
-
-        # Find matching effect
-        pending = asyncio.run(list_pending_effects())
-        match = next((e for e in pending if e["idem_key"].startswith(arg)), None)
-        if match:
-            result = asyncio.run(approve_effect(match["idem_key"]))
-            print(f"✅ Approved: {match['tool']}" if result else "❌ Failed to approve")
-        else:
-            print(f"No pending effect found matching: {arg}")
-        return True
-
-    elif command == "/deny":
-        if not arg:
-            print("Usage: /deny <idem_key_prefix>")
-            return True
-
-        pending = asyncio.run(list_pending_effects())
-        match = next((e for e in pending if e["idem_key"].startswith(arg)), None)
-        if match:
-            result = asyncio.run(deny_effect(match["idem_key"], "Denied by user"))
-            print(f"❌ Denied: {match['tool']}" if result else "❌ Failed to deny")
-        else:
-            print(f"No pending effect found matching: {arg}")
-        return True
-
     elif command == "/reset":
-        import uuid
-
-        WORKFLOW_ID = f"demo-workflow-{uuid.uuid4().hex[:8]}"
+        WORKFLOW_ID = _new_workflow_id()
         print(f"🔄 New workflow ID: {WORKFLOW_ID}")
         return True
 
@@ -231,9 +263,11 @@ def main():
         print("   export OPENAI_API_KEY='your-key-here'")
         return
 
-    print("🤖 Effect Ledger Agent Demo")
+    print("🤖 agent-ledger Interactive Agent Demo")
     print("=" * 40)
     print(f"Workflow ID: {WORKFLOW_ID}")
+    print_about()
+    print_tools_overview()
     print_help()
 
     agent = create_agent()
@@ -252,6 +286,8 @@ def main():
                 if result == "quit":
                     print("👋 Goodbye!")
                     break
+                if result is False:
+                    print(f"Unknown command: {user_input}")
                 continue
 
             # Run the agent

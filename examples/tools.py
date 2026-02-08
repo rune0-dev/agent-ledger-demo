@@ -9,13 +9,16 @@ Each tool uses ledger.run() to ensure:
 
 from __future__ import annotations
 
+from typing import Any, Callable, Coroutine
+
 from agent_ledger import (
     Effect,
+    EffectDeniedError,
     EffectLedger,
     EffectLedgerOptions,
     EffectStatus,
+    LedgerHooks,
     MemoryStore,
-    RunOptions,
     ToolCall,
 )
 
@@ -32,6 +35,36 @@ def get_ledger() -> EffectLedger:
 def get_store() -> MemoryStore:
     """Get the global store instance (for inspection)."""
     return _store
+
+
+async def _run_with_cli_visibility(
+    call: ToolCall,
+    handler: Callable[[Effect], Coroutine[Any, Any, dict]],
+    hooks: LedgerHooks | None = None,
+) -> dict:
+    """Run a tool call and print whether it executed or replayed from ledger."""
+    executed = False
+
+    async def wrapped_handler(effect: Effect) -> dict:
+        nonlocal executed
+        executed = True
+        return await handler(effect)
+
+    result = await _ledger.run(
+        call,
+        handler=wrapped_handler,
+        hooks=hooks,
+    )
+
+    marker = "✅ [LEDGER EXECUTED]" if executed else "♻️ [LEDGER DEDUP HIT]"
+    idem_key = _ledger.idem_key(call)[:16]
+    action = "executed side effect" if executed else "replayed cached result"
+    print(f"  {marker} {call.tool} ({idem_key}...) -> {action}")
+
+    if isinstance(result, dict):
+        result["_ledger_status"] = "executed" if executed else "deduped"
+
+    return result
 
 
 # -----------------------------------------------------------------------------
@@ -94,7 +127,7 @@ async def send_email(workflow_id: str, to: str, subject: str, body: str) -> dict
     async def handler(effect: Effect) -> dict:
         return await _send_email_impl(to, subject, body)
 
-    return await _ledger.run(
+    return await _run_with_cli_visibility(
         ToolCall(
             workflow_id=workflow_id,
             tool="email.send",
@@ -117,7 +150,7 @@ async def create_github_issue(
     async def handler(effect: Effect) -> dict:
         return await _create_github_issue_impl(owner, repo, title, body)
 
-    return await _ledger.run(
+    return await _run_with_cli_visibility(
         ToolCall(
             workflow_id=workflow_id,
             tool="github.issues.create",
@@ -149,15 +182,62 @@ async def charge_payment(
     async def handler(effect: Effect) -> dict:
         return await _charge_payment_impl(amount, currency, customer_id)
 
-    return await _ledger.run(
-        ToolCall(
-            workflow_id=workflow_id,
-            tool="stripe.charges.create",
-            args={"amount": amount, "currency": currency, "customer_id": customer_id},
-        ),
-        handler=handler,
-        run_options=RunOptions(requires_approval=require_approval),
+    call = ToolCall(
+        workflow_id=workflow_id,
+        tool="stripe.charges.create",
+        args={"amount": amount, "currency": currency, "customer_id": customer_id},
     )
+
+    hooks = None
+    if require_approval:
+
+        async def on_approval_required_callback(effect: Effect) -> None:
+            prefix = effect.idem_key[:16]
+            persisted = await _ledger.find_by_idem_key(effect.idem_key)
+            persisted_status = persisted.status.value if persisted else "missing"
+            print(
+                f"  ⏸️ [APPROVAL REQUIRED] Charge ${amount / 100:.2f} "
+                f"{currency.upper()} for {customer_id}"
+            )
+            print(
+                f"     🧾 [LEDGER EFFECT CREATED] {prefix}... status={persisted_status}"
+            )
+            while True:
+                decision = input("     Approve payment now? [y/n]: ").strip().lower()
+                if decision in {"y", "yes"}:
+                    approved = await _ledger.approve(effect.idem_key)
+                    print("     ✅ Approved" if approved else "     ❌ Approval failed")
+                    return
+
+                if decision in {"n", "no"}:
+                    denied = await _ledger.deny(
+                        effect.idem_key, "Denied in CLI approval prompt"
+                    )
+
+                    print("     ❌ Denied" if denied else "     ❌ Deny failed")
+                    return
+
+                print("     Please enter 'y' or 'n'.")
+
+        hooks = LedgerHooks(
+            requires_approval=lambda _: True,
+            on_approval_required=on_approval_required_callback,
+        )
+
+    try:
+        return await _run_with_cli_visibility(
+            call,
+            handler=handler,
+            hooks=hooks,
+        )
+
+    except EffectDeniedError as exc:
+        print(f"  ❌ [LEDGER DENIED] stripe.charges.create ({exc.idem_key[:16]}...)")
+        return {
+            "status": "denied",
+            "idem_key": exc.idem_key,
+            "reason": exc.reason or "Denied",
+        }
 
 
 # -----------------------------------------------------------------------------

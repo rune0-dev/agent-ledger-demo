@@ -26,32 +26,33 @@ python -m examples.agent
 ## Example Session
 
 ```
-🤖 Effect Ledger Agent Demo
+🤖 agent-ledger Interactive Agent Demo
 ========================================
 Workflow ID: demo-workflow-001
 
 Commands:
   /help          - Show this help message
   /effects       - List all effects in the ledger
-  /pending       - List effects waiting for approval
-  /approve <key> - Approve a pending effect
-  /deny <key>    - Deny a pending effect
+  /reset         - Reset the workflow ID (new conversation)
   /quit          - Exit the agent
 
-👤 You: Send an email to alice@example.com about the meeting tomorrow
+👤 You: charge customer Acme 100k usd
 
-🤖 Agent:   📧 [EMAIL API] Sending to alice@example.com: Meeting Tomorrow
-Email sent! Message ID: msg_1234
+🤖 Agent:   ⏸️ [APPROVAL REQUIRED] Charge $100000.00 USD for Acme
+     🧾 [LEDGER EFFECT CREATED] a5a0cb9ee815fbd3... status=requires_approval
+     Approve payment now? [y/n]: y
+     ✅ Approved
+  💳 [STRIPE API] Charging Acme: 10000000 usd
+  ✅ [LEDGER EXECUTED] stripe.charges.create (a5a0cb9ee815fbd3...) -> executed side effect
 
-👤 You: Send the same email again
+👤 You: charge customer Acme 100k usd
 
-🤖 Agent: Email sent! Message ID: msg_1234
-(Note: No actual API call - returned cached result!)
+🤖 Agent:   ♻️ [LEDGER DEDUP HIT] stripe.charges.create (a5a0cb9ee815fbd3...) -> replayed cached result
 
 👤 You: /effects
 
 📋 Effects in ledger:
-  [  succeeded  ] email.send (dedup: 1) - a1b2c3d4...
+  [ succeeded  ] stripe.charges.create (dedup: 1) - a5a0cb9ee815fbd3...
 ```
 
 ## Tools Available
@@ -65,7 +66,7 @@ Email sent! Message ID: msg_1234
 ## How It Works
 
 ```python
-from effect_ledger import EffectLedger, ToolCall, MemoryStore
+from agent_ledger import EffectLedger, EffectLedgerOptions, MemoryStore, ToolCall
 
 ledger = EffectLedger(EffectLedgerOptions(store=MemoryStore()))
 
@@ -89,11 +90,13 @@ assert result == result2  # ✅ Idempotent!
 For sensitive operations:
 
 ```python
+from agent_ledger import LedgerHooks
+
 # Request requires approval
 result = await ledger.run(
     ToolCall(...),
     handler=charge_payment,
-    run_options=RunOptions(requires_approval=True),
+    hooks=LedgerHooks(requires_approval=lambda call: True),
 )
 
 # Elsewhere (admin panel, CLI):
