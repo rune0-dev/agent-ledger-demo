@@ -1,16 +1,22 @@
-# Effect Ledger Examples
+# agent-ledger Interactive Demo
 
-Example LangGraph agents demonstrating [effect-ledger](https://github.com/rune0/effect-ledger-py) for idempotent tool calls.
+This repository is the official interactive demo for [agent-ledger](https://github.com/rune0-dev/agent-ledger).
+Use it to feel the core behavior in a real CLI loop: approval-gated execution, replay-safe retries, and inspectable effect receipts.
 
-![agent-ledger interactive demo](assets/agent-demo.gif)
+If you want the library docs and production integration guide, start in the main repo:
+[rune0-dev/agent-ledger](https://github.com/rune0-dev/agent-ledger).
 
-## Run This Demo (Fastest Path)
+<p align="center">
+  <img src="assets/agent-demo.gif" alt="agent-ledger interactive demo" width="540">
+</p>
+
+## Try It in 2 Minutes (Recommended)
 
 Requires Python 3.10+ and an OpenAI API key.
 
 ```bash
-git clone https://github.com/rune0/effect-ledger-examples
-cd effect-ledger-examples
+git clone https://github.com/rune0-dev/agent-ledger-demo
+cd agent-ledger-demo
 
 python3 -m venv .venv
 source .venv/bin/activate
@@ -23,22 +29,23 @@ agent
 
 Try this first:
 
-- `charge customer Acme 100k usd` (approval flow + ledger effect creation)
-- Repeat the same request (dedup replay, no duplicate charge)
-- `/effects` (inspect recorded effects)
+- `charge customer Acme 100k usd` (approval gate + effect creation)
+- Approve with `y` when prompted
+- Repeat the exact same request (dedup replay, no duplicate charge)
+- `/effects` (inspect recorded effects and dedup count)
 
 ## What This Demonstrates
 
 1. **Idempotent Tool Calls** - Same request = same result, no duplicate side effects
-2. **Audit Trail** - Every tool execution is recorded
-3. **Approval Workflows** - Sensitive operations (payments) require human approval
+2. **Approval Workflows** - Sensitive operations (payments) pause until approved
+3. **Audit Trail** - Every side effect is recorded and queryable
 
 ## Alternative: Existing Python Environment
 
 ```bash
 # Clone and install (without creating a virtual environment)
-git clone https://github.com/rune0/effect-ledger-examples
-cd effect-ledger-examples
+git clone https://github.com/rune0-dev/agent-ledger-demo
+cd agent-ledger-demo
 python -m pip install -e .
 
 # Set your OpenAI API key (required)
@@ -150,7 +157,7 @@ await ledger.deny(idem_key, reason="Not authorized")
 ## Project Structure
 
 ```
-effect-ledger-examples/
+agent-ledger-demo/
 ├── pyproject.toml
 ├── README.md
 └── examples/
